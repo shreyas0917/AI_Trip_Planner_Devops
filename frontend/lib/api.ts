@@ -1,5 +1,4 @@
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-const API_ENDPOINT = '/api/v1/trips/plan';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -65,9 +64,42 @@ export interface TripPlanResponse {
   tips_and_caveats: string[];
   sources_from_research: { title: string; url: string }[];
   uncertainty_notes: string;
+  /** Present when the trip was persisted in PostgreSQL */
+  id?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TripHistorySummary {
+  id: string;
+  destination: string;
+  summary: string;
+  prompt: string;
+  budget_total: number;
+  budget_currency: string;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+async function readErrorDetail(response: Response): Promise<string> {
+  let detail = `Server error: ${response.status}`;
+  try {
+    const err = await response.json();
+    if (typeof err.detail === 'string') detail = err.detail;
+    else if (Array.isArray(err.detail)) detail = err.detail.map((e: { msg: string }) => e.msg).join(', ');
+  } catch { /* ignore */ }
+  return detail;
+}
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${API_BASE_URL}${path}`, init);
+  } catch {
+    throw new Error('Could not connect to the server. Please check if the backend is running on port 8000.');
+  }
+}
 
 function parseAmountRange(value: unknown): number {
   if (typeof value === 'number') return value;
@@ -93,7 +125,6 @@ function extractDestination(source: Record<string, unknown>): string {
     return source.destination.trim();
   }
   const text = String(source.trip_request || source.summary || '');
-  // Try to find a capitalized place name
   const match = text.match(/\b(in|to|at|visit)\s+([A-Z][a-zA-Z\s]{2,20}?)(?:\s+with|\s+for|\s*,|\s*\.|\s*$)/i);
   if (match) return match[2].trim();
   const cap = text.match(/\b([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b/);
@@ -108,7 +139,6 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const s = raw as Record<string, any>;
 
-  // coordinates
   let coordinates: Coordinates = { lat: 0, lng: 0 };
   if (Array.isArray(s.coordinates) && s.coordinates.length >= 2) {
     coordinates = { lat: Number(s.coordinates[0]) || 0, lng: Number(s.coordinates[1]) || 0 };
@@ -119,8 +149,6 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
     };
   }
 
-  // budget — old schema: array of {category, amount_range, notes}
-  //          new schema: {total, currency, breakdown[], daily_breakdown[]}
   let budget: BudgetSummary = { total: 0, currency: 'INR', breakdown: [], daily_breakdown: [] };
   if (Array.isArray(s.budget)) {
     const breakdown: BudgetLineItem[] = s.budget.map((item: Record<string, unknown>, i: number) => {
@@ -145,7 +173,6 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
         }))
       : [];
     const total = Number(s.budget.total) || breakdown.reduce((sum, b) => sum + b.amount, 0);
-    // back-fill percentages if missing
     if (total > 0 && breakdown.every((b) => b.percentage === 0)) {
       breakdown.forEach((b) => { b.percentage = Math.round((b.amount / total) * 100); });
     }
@@ -162,7 +189,6 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
     };
   }
 
-  // itinerary
   const itinerary: DayPlanItem[] = Array.isArray(s.itinerary)
     ? s.itinerary.map((day: Record<string, unknown>, i: number) => ({
         day_number: Number(day.day_number ?? day.day ?? i + 1),
@@ -187,7 +213,6 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
       }))
     : [];
 
-  // locations
   const locations: LocationItem[] = Array.isArray(s.locations)
     ? s.locations.map((l: Record<string, unknown>, i: number) => ({
         id: String(l.id || `loc_${i}`),
@@ -225,32 +250,70 @@ export function normalizeTripPlanResponse(raw: unknown): TripPlanResponse {
         }))
       : [],
     uncertainty_notes: String(s.uncertainty_notes || ''),
+    id: s.id != null ? String(s.id) : undefined,
+    created_at: s.created_at != null ? String(s.created_at) : undefined,
+    updated_at: s.updated_at != null ? String(s.updated_at) : undefined,
   };
 }
 
-// ─── API call ─────────────────────────────────────────────────────────────────
+// ─── API calls ────────────────────────────────────────────────────────────────
 
 export async function generateTripPlan(prompt: string): Promise<TripPlanResponse> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${API_ENDPOINT}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trip_request: prompt }),
-    });
-  } catch {
-    throw new Error('Could not connect to the server. Please check if the backend is running on port 8000.');
-  }
+  const response = await apiFetch('/api/v1/trips/plan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trip_request: prompt }),
+  });
 
-  if (!response.ok) {
-    let detail = `Server error: ${response.status}`;
-    try {
-      const err = await response.json();
-      if (typeof err.detail === 'string') detail = err.detail;
-      else if (Array.isArray(err.detail)) detail = err.detail.map((e: { msg: string }) => e.msg).join(', ');
-    } catch { /* ignore */ }
-    throw new Error(detail);
-  }
-
+  if (!response.ok) throw new Error(await readErrorDetail(response));
   return normalizeTripPlanResponse(await response.json());
+}
+
+export async function fetchTripHistory(limit = 20): Promise<TripHistorySummary[]> {
+  const response = await apiFetch(`/api/v1/history?limit=${limit}`);
+  if (!response.ok) throw new Error(await readErrorDetail(response));
+  const data = await response.json();
+  if (!Array.isArray(data)) return [];
+  return data.map((item: Record<string, unknown>) => ({
+    id: String(item.id),
+    destination: String(item.destination || ''),
+    summary: String(item.summary || ''),
+    prompt: String(item.prompt || ''),
+    budget_total: Number(item.budget_total) || 0,
+    budget_currency: String(item.budget_currency || 'INR'),
+    created_at: item.created_at != null ? String(item.created_at) : null,
+    updated_at: item.updated_at != null ? String(item.updated_at) : null,
+  }));
+}
+
+export async function fetchTripById(id: string): Promise<TripPlanResponse> {
+  const response = await apiFetch(`/api/v1/trips/${encodeURIComponent(id)}`);
+  if (!response.ok) throw new Error(await readErrorDetail(response));
+  return normalizeTripPlanResponse(await response.json());
+}
+
+export async function deleteTripById(id: string): Promise<void> {
+  const response = await apiFetch(`/api/v1/trips/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok && response.status !== 204) {
+    throw new Error(await readErrorDetail(response));
+  }
+}
+
+export async function fetchAllTrips(limit = 50): Promise<TripHistorySummary[]> {
+  const response = await apiFetch(`/api/v1/trips?limit=${limit}`);
+  if (!response.ok) throw new Error(await readErrorDetail(response));
+  const data = await response.json();
+  if (!Array.isArray(data)) return [];
+  return data.map((item: Record<string, unknown>) => ({
+    id: String(item.id),
+    destination: String(item.destination || ''),
+    summary: String(item.summary || ''),
+    prompt: String(item.prompt || ''),
+    budget_total: Number(item.budget_total) || 0,
+    budget_currency: String(item.budget_currency || 'INR'),
+    created_at: item.created_at != null ? String(item.created_at) : null,
+    updated_at: item.updated_at != null ? String(item.updated_at) : null,
+  }));
 }

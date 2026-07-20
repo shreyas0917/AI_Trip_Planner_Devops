@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.env
+.env.local
+*.md
+!README.md
+frontend/node_modules
+frontend/.next
+.idea
+.pytest_cache
+uv.lock

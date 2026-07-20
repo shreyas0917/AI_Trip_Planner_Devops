@@ -1,10 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { generateTripPlan } from '@/lib/api';
+import { fetchTripHistory, generateTripPlan, TripHistorySummary } from '@/lib/api';
 import { Spinner } from '@/components/ui/spinner';
-import { useTripHistory } from '@/hooks/useTripHistory';
 
 const MODES = [
   { id: 'chill',   label: 'Chill',   icon: '😎', desc: 'Relaxed & leisurely' },
@@ -22,12 +21,29 @@ const EXAMPLES = [
 
 export default function Home() {
   const router = useRouter();
-  const { trips, addTrip } = useTripHistory();
+  const [trips, setTrips] = useState<TripHistorySummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState('chill');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const items = await fetchTripHistory(20);
+      setTrips(items);
+    } catch {
+      setTrips([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,10 +52,11 @@ export default function Home() {
     setError(null);
     try {
       const data = await generateTripPlan(prompt.trim());
-      addTrip(data, mode);
-      sessionStorage.setItem('currentTrip', JSON.stringify(data));
-      sessionStorage.setItem('tripMode', mode);
-      router.push('/trip');
+      if (!data.id) {
+        throw new Error('Trip was generated but not saved. Please try again.');
+      }
+      await loadHistory();
+      router.push(`/trip?id=${encodeURIComponent(data.id)}&mode=${encodeURIComponent(mode)}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate trip plan');
     } finally {
@@ -47,16 +64,13 @@ export default function Home() {
     }
   };
 
-  const loadHistoryTrip = (tripData: object, tripMode: string) => {
-    sessionStorage.setItem('currentTrip', JSON.stringify(tripData));
-    sessionStorage.setItem('tripMode', tripMode);
-    router.push('/trip');
+  const loadHistoryTrip = (tripId: string) => {
+    router.push(`/trip?id=${encodeURIComponent(tripId)}&mode=${encodeURIComponent(mode)}`);
   };
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col">
 
-      {/* ── Header ──────────────────────────────────────────────────────── */}
       <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-2xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -68,7 +82,7 @@ export default function Home() {
               <p className="text-gray-500 text-[11px]">AI-Powered Trip Planning</p>
             </div>
           </div>
-          {trips.length > 0 && (
+          {(trips.length > 0 || historyLoading) && (
             <button
               onClick={() => setShowHistory((v) => !v)}
               className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors ${
@@ -77,17 +91,15 @@ export default function Home() {
                   : 'border-slate-700 text-gray-400 hover:text-white hover:border-slate-600'
               }`}
             >
-              History ({trips.length})
+              History ({historyLoading ? '…' : trips.length})
             </button>
           )}
         </div>
       </header>
 
-      {/* ── Main ────────────────────────────────────────────────────────── */}
       <main className="flex-1 flex items-start justify-center px-4 sm:px-6 py-10 sm:py-16">
         <div className="w-full max-w-2xl">
 
-          {/* Hero */}
           <div className="text-center mb-10">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full text-blue-400 text-xs font-medium mb-6">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse inline-block" />
@@ -104,11 +116,9 @@ export default function Home() {
             </p>
           </div>
 
-          {/* Form card */}
           <div className="bg-slate-900 rounded-2xl border border-slate-800 shadow-2xl shadow-black/50 overflow-hidden">
             <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-5">
 
-              {/* Prompt textarea */}
               <div>
                 <label htmlFor="prompt" className="block text-sm font-semibold text-white mb-2">
                   Describe your trip
@@ -130,7 +140,6 @@ export default function Home() {
                 </div>
               </div>
 
-              {/* Mode selector */}
               <div>
                 <label className="block text-sm font-semibold text-white mb-2">Travel style</label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -154,7 +163,6 @@ export default function Home() {
                 </div>
               </div>
 
-              {/* Error */}
               {error && (
                 <div className="flex items-start gap-2.5 bg-red-500/8 border border-red-500/30 rounded-xl p-3.5">
                   <span className="text-red-400 text-base leading-none mt-0.5 flex-shrink-0">⚠</span>
@@ -162,7 +170,6 @@ export default function Home() {
                 </div>
               )}
 
-              {/* Submit */}
               <button
                 type="submit"
                 disabled={isLoading || !prompt.trim()}
@@ -183,7 +190,6 @@ export default function Home() {
               </button>
             </form>
 
-            {/* Examples */}
             <div className="px-6 sm:px-8 pb-6 sm:pb-8 border-t border-slate-800 pt-5">
               <p className="text-gray-600 text-xs font-semibold uppercase tracking-widest mb-3">Try an example</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -202,51 +208,58 @@ export default function Home() {
             </div>
           </div>
 
-          {/* History */}
-          {trips.length > 0 && showHistory && (
+          {showHistory && (
             <div className="mt-8">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-white font-semibold text-sm">Recent Trips</h2>
-                <span className="text-gray-600 text-xs">{trips.length} saved</span>
+                <span className="text-gray-600 text-xs">
+                  {historyLoading ? 'Loading…' : `${trips.length} saved`}
+                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {trips.slice(0, 6).map((trip) => (
-                  <button
-                    key={trip.id}
-                    onClick={() => loadHistoryTrip(trip.data, trip.mode)}
-                    className="text-left p-4 bg-slate-900 hover:bg-slate-800/80 rounded-xl border border-slate-800 hover:border-slate-700 transition-all group"
-                  >
-                    <div className="flex items-start justify-between gap-2 mb-1.5">
-                      <h3 className="text-white font-semibold text-sm group-hover:text-blue-400 transition-colors truncate flex-1">
-                        {trip.data.destination || trip.data.trip_request?.slice(0, 35) || 'Trip'}
-                      </h3>
-                      <span className="text-gray-600 text-[11px] flex-shrink-0">
-                        {new Date(trip.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] text-gray-500 capitalize bg-slate-800 px-2 py-0.5 rounded-full border border-slate-700">
-                        {trip.mode}
-                      </span>
-                      {(trip.data.budget?.total ?? 0) > 0 && (
-                        <span className="text-[11px] text-green-400/80">
-                          {trip.data.budget?.currency === 'INR' ? '₹' : (trip.data.budget?.currency ?? '')}
-                          {(trip.data.budget?.total ?? 0).toLocaleString()}
+              {historyLoading ? (
+                <div className="flex justify-center py-8">
+                  <Spinner className="w-5 h-5 text-blue-400" />
+                </div>
+              ) : trips.length === 0 ? (
+                <p className="text-gray-500 text-sm text-center py-6">No saved trips yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {trips.slice(0, 6).map((trip) => (
+                    <button
+                      key={trip.id}
+                      onClick={() => loadHistoryTrip(trip.id)}
+                      className="text-left p-4 bg-slate-900 hover:bg-slate-800/80 rounded-xl border border-slate-800 hover:border-slate-700 transition-all group"
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1.5">
+                        <h3 className="text-white font-semibold text-sm group-hover:text-blue-400 transition-colors truncate flex-1">
+                          {trip.destination || trip.prompt?.slice(0, 35) || 'Trip'}
+                        </h3>
+                        <span className="text-gray-600 text-[11px] flex-shrink-0">
+                          {trip.created_at
+                            ? new Date(trip.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+                            : ''}
                         </span>
-                      )}
-                      {trip.data.itinerary?.length > 0 && (
-                        <span className="text-[11px] text-gray-600">
-                          {trip.data.itinerary.length} days
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {trip.budget_total > 0 && (
+                          <span className="text-[11px] text-green-400/80">
+                            {trip.budget_currency === 'INR' ? '₹' : trip.budget_currency}
+                            {trip.budget_total.toLocaleString()}
+                          </span>
+                        )}
+                        {trip.summary && (
+                          <span className="text-[11px] text-gray-600 truncate max-w-[180px]">
+                            {trip.summary}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {/* Feature pills */}
           <div className="mt-10 flex flex-wrap justify-center gap-3">
             {[
               { icon: '⚡', label: 'Instant results' },

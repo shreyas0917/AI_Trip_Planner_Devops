@@ -1,27 +1,47 @@
-"""FastAPI service exposing the trip planner as structured JSON."""
+"""FastAPI application: CORS, health, and trip routers with PostgreSQL."""
 
 from __future__ import annotations
 
-import asyncio
-import json
+import logging
 import os
-from typing import Any
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from dotenv import load_dotenv
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, ValidationError
 
-from trip_planner.crew_service import run_trip_crew
-from trip_planner.json_parse import extract_json_object
-from trip_planner.schemas import TripPlanPayload
+from trip_planner.routers import history, trips
+
+load_dotenv()
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    logger.info("Trip Planner API starting (PostgreSQL-backed)")
+    yield
+    logger.info("Trip Planner API shutting down")
+    try:
+        from trip_planner.database.database import get_engine
+
+        await get_engine().dispose()
+    except Exception:
+        logger.exception("Error disposing database engine")
+
 
 app = FastAPI(
     title="Trip Planner API",
-    version="0.1.0",
+    version="0.2.0",
     description=(
-        "Runs the CrewAI pipeline (LLM knowledge only; no live web search) and returns "
-        "a validated trip plan JSON payload."
+        "Runs the CrewAI pipeline (LLM knowledge only; no live web search), "
+        "persists trip plans to PostgreSQL, and returns validated JSON."
     ),
+    lifespan=lifespan,
 )
 
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001")
@@ -35,44 +55,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
-class PlanTripRequest(BaseModel):
-    trip_request: str = Field(..., min_length=1, max_length=2000)
+app.include_router(trips.router)
+app.include_router(history.router)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+async def health() -> dict[str, str]:
     return {"status": "ok"}
-
-
-@app.post("/api/v1/trips/plan", response_model=TripPlanPayload)
-async def plan_trip(body: PlanTripRequest) -> TripPlanPayload:
-    loop = asyncio.get_event_loop()
-    try:
-        raw = await asyncio.wait_for(
-            loop.run_in_executor(None, lambda: run_trip_crew(body.trip_request.strip(), verbose=False)),
-            timeout=float(os.getenv("CREW_TIMEOUT_SECONDS", "300")),
-        )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Trip planning timed out. Please try a simpler request.")
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Planning failed: {exc}") from exc
-
-    try:
-        data: dict[str, Any] = extract_json_object(raw)
-    except (ValueError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="The planner did not return parseable JSON. Try rephrasing the request.",
-        ) from exc
-
-    try:
-        return TripPlanPayload.model_validate(data)
-    except ValidationError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=exc.errors(include_url=False),
-        ) from exc
 
 
 def run_server() -> None:
@@ -83,5 +72,5 @@ def run_server() -> None:
         host="0.0.0.0",
         port=int(os.getenv("PORT", "8000")),
         reload=os.getenv("RELOAD", "true").lower() == "true",
-        log_level="info",
+        log_level=os.getenv("LOG_LEVEL", "info").lower(),
     )

@@ -1,42 +1,58 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useState, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import TripHeader from '@/components/TripHeader';
 import ItineraryTimeline from '@/components/ItineraryTimeline';
 import TripMap from '@/components/TripMap';
 import BudgetBreakdown from '@/components/BudgetBreakdown';
 import TripAssistant from '@/components/TripAssistant';
 import { TripLoadingSkeleton, ErrorAlert, EmptyState } from '@/components/LoadingStates';
-import { normalizeTripPlanResponse, TripPlanResponse } from '@/lib/api';
+import { fetchTripById, TripPlanResponse } from '@/lib/api';
 
-export default function TripPage() {
+function TripPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tripId = searchParams.get('id');
+  const modeParam = searchParams.get('mode');
+
   const [tripData, setTripData] = useState<TripPlanResponse | null>(null);
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
-  const [tripMode, setTripMode] = useState('chill');
+  const [tripMode, setTripMode] = useState(modeParam || 'chill');
   const [activePanel, setActivePanel] = useState<'map' | 'budget'>('map');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem('currentTrip');
-      const mode = sessionStorage.getItem('tripMode');
-      if (!raw) {
-        setError('No trip data found.');
-        setTimeout(() => router.push('/'), 2000);
+    let cancelled = false;
+
+    async function load() {
+      if (!tripId) {
+        setError('No trip id provided.');
         setIsLoading(false);
+        setTimeout(() => router.push('/'), 2000);
         return;
       }
-      setTripData(normalizeTripPlanResponse(JSON.parse(raw)));
-      if (mode) setTripMode(mode);
-    } catch (e) {
-      console.error('Failed to load trip:', e);
-      setError('Failed to load trip data. Please generate a new trip.');
+
+      setIsLoading(true);
+      setError(null);
+      try {
+        const data = await fetchTripById(tripId);
+        if (cancelled) return;
+        setTripData(data);
+        if (modeParam) setTripMode(modeParam);
+      } catch (e) {
+        if (cancelled) return;
+        console.error('Failed to load trip:', e);
+        setError(e instanceof Error ? e.message : 'Failed to load trip data.');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
     }
-    setIsLoading(false);
-  }, [router]);
+
+    load();
+    return () => { cancelled = true; };
+  }, [tripId, modeParam, router]);
 
   if (isLoading) return <TripLoadingSkeleton />;
 
@@ -64,7 +80,6 @@ export default function TripPage() {
   return (
     <div className="h-screen bg-slate-950 flex flex-col overflow-hidden">
 
-      {/* ── Top nav bar ─────────────────────────────────────────────────── */}
       <div className="flex items-center gap-3 px-4 py-2 border-b border-slate-800/80 bg-slate-950/95 backdrop-blur-sm flex-shrink-0 z-10">
         <button
           onClick={() => router.push('/')}
@@ -92,22 +107,18 @@ export default function TripPage() {
         )}
       </div>
 
-      {/* ── Trip header (destination + mode selector) ────────────────────── */}
       <TripHeader
         destination={tripData.destination || tripData.trip_request || 'Your Trip'}
         mode={tripMode}
         onModeChange={setTripMode}
       />
 
-      {/* ── Main 3-column layout ─────────────────────────────────────────── */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden gap-2 p-2 sm:gap-3 sm:p-3">
 
-        {/* Left — AI Assistant (desktop only) */}
         <aside className="hidden lg:flex lg:w-64 xl:w-72 flex-col bg-slate-900 rounded-xl overflow-hidden border border-slate-800 flex-shrink-0">
           <TripAssistant />
         </aside>
 
-        {/* Center — Itinerary */}
         <main className="flex-1 flex flex-col bg-slate-900 rounded-xl overflow-hidden border border-slate-800 min-w-0">
           <ItineraryTimeline
             itinerary={tripData.itinerary}
@@ -116,9 +127,7 @@ export default function TripPage() {
           />
         </main>
 
-        {/* Right — Map / Budget (desktop) */}
         <aside className="hidden lg:flex lg:flex-col lg:w-80 xl:w-96 gap-2 xl:gap-3 flex-shrink-0">
-          {/* Panel toggle */}
           <div className="flex bg-slate-900 rounded-xl border border-slate-800 p-1 gap-1 flex-shrink-0">
             {(['map', 'budget'] as const).map((tab) => (
               <button
@@ -147,9 +156,7 @@ export default function TripPage() {
         </aside>
       </div>
 
-      {/* ── Mobile bottom panel ──────────────────────────────────────────── */}
       <div className="lg:hidden flex-shrink-0 border-t border-slate-800 bg-slate-900">
-        {/* Tab bar */}
         <div className="flex border-b border-slate-800">
           {(['map', 'budget'] as const).map((tab) => (
             <button
@@ -193,5 +200,13 @@ export default function TripPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function TripPage() {
+  return (
+    <Suspense fallback={<TripLoadingSkeleton />}>
+      <TripPageContent />
+    </Suspense>
   );
 }

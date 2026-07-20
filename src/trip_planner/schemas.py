@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
@@ -92,6 +95,48 @@ class TripPlanPayload(BaseModel):
     tips_and_caveats: list[str] = Field(default_factory=list)
     sources_from_research: list[SourceRef] = Field(default_factory=list)
     uncertainty_notes: str = ""
+
+
+class PlanTripRequest(BaseModel):
+    trip_request: str = Field(..., min_length=1, max_length=2000)
+    user_id: UUID | None = Field(
+        default=None,
+        description="Optional user UUID; defaults to the shared guest user.",
+    )
+
+
+class SavedTripResponse(TripPlanPayload):
+    """Trip plan plus persistence metadata. Keeps all original CrewAI fields."""
+
+    id: str
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class TripSummaryResponse(BaseModel):
+    """Lightweight trip row for history lists."""
+
+    id: str
+    destination: str = ""
+    summary: str = ""
+    prompt: str = ""
+    budget_total: float = 0.0
+    budget_currency: str = "INR"
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ChatHistoryCreate(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000)
+    answer: str = Field(..., min_length=1, max_length=8000)
+
+
+class ChatHistoryResponse(BaseModel):
+    id: str
+    trip_id: str
+    question: str
+    answer: str
+    created_at: datetime | None = None
 
 
 TRIP_PLAN_JSON_SPEC = """
